@@ -29,7 +29,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
     const posts = (await req.json()) as RawPost[];
     const ctx = await buildIngestCtx(env);
     const r = await ingestPosts(env, posts, ctx);
-    await finalizeRun(env, ctx.medians);
+    await finalizeRun(env);
     return json({ ok: true, ...r }, 200, env, 0);
   }
   // 관리용 진단 엔드포인트. secret ADMIN_TOKEN 과 x-admin-token 헤더가 일치할 때만 동작.
@@ -230,7 +230,7 @@ async function handleAdmin(req: Request, path: string, url: URL, env: Env): Prom
     const posts = body.posts.filter((p) => p && typeof p.source === "string" && typeof p.postId === "string" && typeof p.url === "string" && typeof p.title === "string").slice(0, 2000);
     const ctx = await buildIngestCtx(env);
     const r = await ingestPosts(env, posts, ctx);
-    await finalizeRun(env, ctx.medians);
+    await finalizeRun(env);
     const host = typeof (body.relay as { host?: unknown } | undefined)?.host === "string" ? String((body.relay as { host: string }).host).slice(0, 60) : undefined;
     const summary = await recordRelayRun(env, { counts: body.counts ?? {}, errors: body.errors ?? {}, parsed: r.parsed, newDeals: r.newDeals, received: posts.length, host });
     return nocache({ ok: true, received: posts.length, ...r, ...summary });

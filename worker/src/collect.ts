@@ -4,7 +4,8 @@ import { fetchSource } from "./fetchers";
 import { routePost } from "./route";
 import { merchantKey, pickGroup, productDedupeKey } from "./group";
 import { dedupeKey, dealId, isoWeekKST, dateKST, sha1 } from "./dedupe";
-import { computeScore, median } from "./score";
+import { computeScore } from "./score";
+import { loadMedians, maintainOnce } from "./maintenance";
 import { checkActiveRatio, isPaused, recordSourceFail, recordSourceOk } from "./guards";
 import { notifyOps } from "./notify";
 import { loadRates, rateForBrand } from "./rates";
@@ -29,7 +30,6 @@ export async function runCollection(env: Env): Promise<RunSummary> {
   const summary: RunSummary = { fetched: 0, parsed: 0, newDeals: 0, activeDeals: 0, guardTripped: false, errors: [] };
 
   const ctx = await buildIngestCtx(env, now);
-  const { medians } = ctx;
 
   const relayed = await recentlyRelayed(env);
   for (const src of cronSources(env)) {
@@ -51,7 +51,7 @@ export async function runCollection(env: Env): Promise<RunSummary> {
     summary.parsed += r.parsed; summary.newDeals += r.newDeals;
   }
 
-  await finalizeRun(env, medians, now);
+  await finalizeRun(env, now);
 
   summary.activeDeals = (await env.DB.prepare("SELECT COUNT(*) AS c FROM deals WHERE status IN ('live','ending')").first<{ c: number }>())?.c ?? 0;
 
@@ -70,13 +70,13 @@ export async function runCollection(env: Env): Promise<RunSummary> {
 export interface IngestCtx {
   week: string; today: string; nowIso: string;
   rates: Awaited<ReturnType<typeof loadRates>>;
-  medians: Record<string, { votes: number; comments: number }>;
   blocked: Set<string>;
 }
 
 /** 원본 글 목록 → 파싱 → 딜 upsert. Cron과 개발용 주입(/__dev/ingest)이 공유한다. */
 export async function ingestPosts(env: Env, posts: RawPost[], ctx: IngestCtx): Promise<{ parsed: number; newDeals: number; queued: number; skipped: number; products: number }> {
   const out = { parsed: 0, newDeals: 0, queued: 0, skipped: 0, products: 0 };
+  const queued: D1PreparedStatement[] = [];
   const closedDeals = new Set<string>(); // 이번 실행에서 글이 닫힌 일반 딜
   // 글마다 조회하지 않고 한 번에 묶어 읽는다(실행당 D1 쿼리 수를 줄이려고)
   const links = new Map<string, PostLink>();
@@ -106,13 +106,14 @@ export async function ingestPosts(env: Env, posts: RawPost[], ctx: IngestCtx): P
         out.skipped++;
         break;
       case "queue":
-        await enqueueParse(env, post, route.reason);
+        queued.push(enqueueParse(env, post, route.reason));
         out.queued++;
         break;
       default:
         out.skipped++;
     }
   }
+  for (let i = 0; i < queued.length; i += 50) await env.DB.batch(queued.slice(i, i + 50));
   await endFullyClosedDeals(env, [...closedDeals], ctx.nowIso);
   return out;
 }
@@ -138,32 +139,21 @@ export async function buildIngestCtx(env: Env, now = new Date()): Promise<Ingest
   const blocked = new Set(
     (await env.DB.prepare("SELECT source || ':' || post_id AS k FROM blocklist").all<{ k: string }>()).results.map((r) => r.k),
   );
-  return { week: isoWeekKST(now), today: dateKST(now), nowIso: now.toISOString(), rates: await loadRates(env), medians: await loadMedians(env), blocked };
+  return { week: isoWeekKST(now), today: dateKST(now), nowIso: now.toISOString(), rates: await loadRates(env), blocked };
 }
 
 /** 상태 전이·점수 재계산 (Cron 말미와 개발용 주입 후 공통) */
-export async function finalizeRun(env: Env, medians: IngestCtx["medians"], now = new Date()): Promise<void> {
-  await updateStatuses(env, now.toISOString());
-  await refreshScores(env, medians, now);
+export async function finalizeRun(env: Env, now = new Date()): Promise<void> {
+  await maintainOnce(env, now.getTime(), async () => {
+    await updateStatuses(env, now.toISOString());
+    await refreshScores(env, await loadMedians(env, now.getTime()), now);
+  });
 }
 
-async function loadMedians(env: Env): Promise<Record<string, { votes: number; comments: number }>> {
-  const since = new Date(Date.now() - 7 * 86400000).toISOString();
-  const rows = (await env.DB.prepare("SELECT source, votes, comments FROM deal_posts WHERE first_seen >= ?").bind(since).all<{ source: string; votes: number; comments: number }>()).results;
-  const by: Record<string, { votes: number[]; comments: number[] }> = {};
-  for (const r of rows) {
-    (by[r.source] ??= { votes: [], comments: [] }).votes.push(r.votes);
-    by[r.source].comments.push(r.comments);
-  }
-  const out: Record<string, { votes: number; comments: number }> = {};
-  for (const [s, v] of Object.entries(by)) out[s] = { votes: Math.max(1, median(v.votes)), comments: Math.max(1, median(v.comments)) };
-  return out;
-}
-
-async function enqueueParse(env: Env, post: RawPost, reason: string): Promise<void> {
-  await env.DB.prepare(
-    "INSERT OR IGNORE INTO parse_queue (source, post_id, post_url, title, reason) VALUES (?,?,?,?,?)",
-  ).bind(post.source, post.postId, post.url, post.title, reason).run();
+function enqueueParse(env: Env, post: RawPost, reason: string): D1PreparedStatement {
+  return env.DB.prepare(
+    "INSERT OR IGNORE INTO parse_queue (source, post_id, post_url, title, reason) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM parse_queue WHERE source=? AND post_id=?)",
+  ).bind(post.source, post.postId, post.url, post.title, reason, post.source, post.postId);
 }
 
 async function upsertDeal(

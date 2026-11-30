@@ -223,6 +223,19 @@ async function handleAdmin(req: Request, path: string, url: URL, env: Env): Prom
       return nocache({ source: slug, ms: Date.now() - started, count: posts.length, posts: posts.slice(0, Number(url.searchParams.get("n") ?? 20)) });
     } catch (e) { return nocache({ source: slug, ms: Date.now() - started, error: (e as Error).message }); }
   }
+  if (path === "/__admin/ingest-batch") {
+    const body = await readJson(url) as {stage?: string; posts?: RawPost[]; counts?: Record<string,number>; errors?: Record<string,string>; totals?: {parsed:number; newDeals:number; received:number}; relay?: {host?:string}} | null;
+    if (!body || !Array.isArray(body.posts)) return nocache({error:"invalid batch"},400);
+    if (body.stage === "chunk") {
+      if (body.posts.length > 5 || body.posts.some(p=>!p || typeof p.source!=="string" || typeof p.postId!=="string" || typeof p.url!=="string" || typeof p.title!=="string")) return nocache({error:"invalid batch"},400);
+      const r = await ingestPosts(env,body.posts,await buildIngestCtx(env));
+      return nocache({ok:true,received:body.posts.length,...r});
+    }
+    if (body.stage !== "complete" || body.posts.length || !body.totals || ![body.totals.parsed,body.totals.newDeals,body.totals.received].every(n=>Number.isInteger(n)&&n>=0&&n<=2000)) return nocache({error:"invalid completion"},400);
+    await finalizeRun(env);
+    const summary = await recordRelayRun(env,{counts:body.counts??{},errors:body.errors??{},...body.totals,host:typeof body.relay?.host==="string"?body.relay.host.slice(0,60):undefined});
+    return nocache({ok:true,...summary});
+  }
   if (path === "/__admin/ingest") {
     // 중계 수집기(dist/relay.mjs)가 보낸 원본 글 목록을 받아 Worker 파이프라인에 넣는다.
     const body = (await readJson(url)) as { posts?: RawPost[]; errors?: Record<string, string>; counts?: Record<string, number>; relay?: unknown } | null;

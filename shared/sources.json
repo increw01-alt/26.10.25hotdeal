@@ -30,6 +30,7 @@
     },
     {
       "slug": "clien",
+      "relay_only": true,
       "name": "클리앙",
       "tier": 1,
       "type": "html",

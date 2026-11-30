@@ -23,7 +23,7 @@ jobs:
         env:
           RELAY_API: ${{ vars.API_BASE }}
           RELAY_TOKEN: ${{ secrets.RELAY_TOKEN }}
-          RELAY_SOURCES: ppomppu,ppomppu_coupon,ruliweb
+          RELAY_SOURCES: ppomppu,ppomppu_coupon,ruliweb,clien
           RELAY_BUDGET_SEC: "270"
           RELAY_UA: "Mozilla/5.0 (compatible; HotdealHubRelay/0.1 GitHubActions; +https://hotdeal-hub.pages.dev/about/)"
         run: |

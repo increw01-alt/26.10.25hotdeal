@@ -7,6 +7,7 @@
  * 실행:  node dist/relay.mjs --api https://…workers.dev --token 비밀번호 [--sources ppomppu,ruliweb] [--loop 60]
  *        환경변수 RELAY_API / RELAY_TOKEN / RELAY_SOURCES 로도 지정 가능
  */
+import { sendBatches } from "./relay-batches";
 import { SOURCES, relaySources } from "./config";
 import { fetchSource } from "./fetchers";
 import { fetchRaw } from "./fetchers/http";
@@ -51,19 +52,19 @@ async function runOnce(a: Args): Promise<void> {
       console.error(`[relay] ${slug}: 실패 (${Date.now() - t}ms) ${errors[slug].slice(0, 120)}`);
     }
   }
-  const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 30000);
   try {
-    const res = await fetch(`${a.api}/__admin/ingest`, {
-      method: "POST", signal: ctrl.signal,
-      headers: { "content-type": "application/json", "x-admin-token": a.token, "user-agent": a.ua },
-      body: JSON.stringify({ posts, errors, counts, relay: { host: process.env.COMPUTERNAME ?? process.env.HOSTNAME ?? "relay", at: new Date().toISOString() } }),
+    const result = await sendBatches(posts, {errors, counts, relay: {host: process.env.COMPUTERNAME ?? process.env.HOSTNAME ?? "relay"}}, async body => {
+      const res = await fetch(`${a.api}/__admin/ingest-batch`, {
+        method: "POST", signal: AbortSignal.timeout(30000),
+        headers: {"content-type":"application/json", "x-admin-token":a.token, "user-agent":a.ua},
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) { await res.body?.cancel(); throw Error(`HTTP ${res.status}`); }
+      return await res.json() as Record<string, number | boolean>;
     });
-    const body = await res.text();
-    if (!res.ok) throw new Error(`HTTP ${res.status} ${body.slice(0, 200)}`);
-    console.log(`[relay] → Worker ${res.status} ${body.slice(0, 300)}`);
-  } catch (e) {
-    console.error(`[relay] Worker 전송 실패: ${(e as Error).message}`);
-  } finally { clearTimeout(timer); }
+    console.log(`[relay] → Worker ${JSON.stringify(result)}`);
+  } catch (e) { console.error(`[relay] Worker 전송 실패: ${(e as Error).message}`); }
+
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

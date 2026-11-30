@@ -4,7 +4,8 @@ import { fetchSource } from "./fetchers";
 import { routePost } from "./route";
 import { merchantKey, pickGroup, productDedupeKey } from "./group";
 import { dedupeKey, dealId, isoWeekKST, dateKST, sha1 } from "./dedupe";
-import { computeScore, median } from "./score";
+import { computeScore } from "./score";
+import { loadMedians, maintainOnce } from "./maintenance";
 import { checkActiveRatio, isPaused, recordSourceFail, recordSourceOk } from "./guards";
 import { notifyOps } from "./notify";
 import { loadRates, rateForBrand } from "./rates";
@@ -29,7 +30,6 @@ export async function runCollection(env: Env): Promise<RunSummary> {
   const summary: RunSummary = { fetched: 0, parsed: 0, newDeals: 0, activeDeals: 0, guardTripped: false, errors: [] };
 
   const ctx = await buildIngestCtx(env, now);
-  const { medians } = ctx;
 
   const relayed = await recentlyRelayed(env);
   for (const src of cronSources(env)) {
@@ -51,7 +51,7 @@ export async function runCollection(env: Env): Promise<RunSummary> {
     summary.parsed += r.parsed; summary.newDeals += r.newDeals;
   }
 
-  await finalizeRun(env, medians, now);
+  await finalizeRun(env, now);
 
   summary.activeDeals = (await env.DB.prepare("SELECT COUNT(*) AS c FROM deals WHERE status IN ('live','ending')").first<{ c: number }>())?.c ?? 0;
 
@@ -70,7 +70,6 @@ export async function runCollection(env: Env): Promise<RunSummary> {
 export interface IngestCtx {
   week: string; today: string; nowIso: string;
   rates: Awaited<ReturnType<typeof loadRates>>;
-  medians: Record<string, { votes: number; comments: number }>;
   blocked: Set<string>;
 }
 
@@ -138,32 +137,21 @@ export async function buildIngestCtx(env: Env, now = new Date()): Promise<Ingest
   const blocked = new Set(
     (await env.DB.prepare("SELECT source || ':' || post_id AS k FROM blocklist").all<{ k: string }>()).results.map((r) => r.k),
   );
-  return { week: isoWeekKST(now), today: dateKST(now), nowIso: now.toISOString(), rates: await loadRates(env), medians: await loadMedians(env), blocked };
+  return { week: isoWeekKST(now), today: dateKST(now), nowIso: now.toISOString(), rates: await loadRates(env), blocked };
 }
 
 /** 상태 전이·점수 재계산 (Cron 말미와 개발용 주입 후 공통) */
-export async function finalizeRun(env: Env, medians: IngestCtx["medians"], now = new Date()): Promise<void> {
-  await updateStatuses(env, now.toISOString());
-  await refreshScores(env, medians, now);
-}
-
-async function loadMedians(env: Env): Promise<Record<string, { votes: number; comments: number }>> {
-  const since = new Date(Date.now() - 7 * 86400000).toISOString();
-  const rows = (await env.DB.prepare("SELECT source, votes, comments FROM deal_posts WHERE first_seen >= ?").bind(since).all<{ source: string; votes: number; comments: number }>()).results;
-  const by: Record<string, { votes: number[]; comments: number[] }> = {};
-  for (const r of rows) {
-    (by[r.source] ??= { votes: [], comments: [] }).votes.push(r.votes);
-    by[r.source].comments.push(r.comments);
-  }
-  const out: Record<string, { votes: number; comments: number }> = {};
-  for (const [s, v] of Object.entries(by)) out[s] = { votes: Math.max(1, median(v.votes)), comments: Math.max(1, median(v.comments)) };
-  return out;
+export async function finalizeRun(env: Env, now = new Date()): Promise<void> {
+  await maintainOnce(env, now.getTime(), async () => {
+    await updateStatuses(env, now.toISOString());
+    await refreshScores(env, await loadMedians(env, now.getTime()), now);
+  });
 }
 
 async function enqueueParse(env: Env, post: RawPost, reason: string): Promise<void> {
   await env.DB.prepare(
-    "INSERT OR IGNORE INTO parse_queue (source, post_id, post_url, title, reason) VALUES (?,?,?,?,?)",
-  ).bind(post.source, post.postId, post.url, post.title, reason).run();
+    "INSERT OR IGNORE INTO parse_queue (source, post_id, post_url, title, reason) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM parse_queue WHERE source=? AND post_id=?)",
+  ).bind(post.source, post.postId, post.url, post.title, reason, post.source, post.postId).run();
 }
 
 async function upsertDeal(

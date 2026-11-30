@@ -1,5 +1,4 @@
 import { it, expect } from "vitest";
-// @ts-expect-error Node 22+ runtime provides sqlite; bundled type declarations target Node 20.
 import { DatabaseSync } from "node:sqlite";
 import { loadMedians, maintainOnce } from "../src/maintenance";
 import { median } from "../src/score";

@@ -31,6 +31,7 @@ it("authenticated batches persist real SQL rows, replay without duplicates and f
   expect(db.prepare("SELECT count(*) c FROM deals").get()?.c).toBe(5);
   const result=await call({stage:"complete",posts:[],totals:{parsed:5,newDeals:5,received:5},counts:{ppomppu:5}});
   expect(result.status).toBe(200);
+  expect(db.prepare("SELECT count(*) c FROM runtime_cache WHERE key='maintenance'").get()?.c).toBe(0);
   expect(db.prepare("SELECT last_item_count FROM source_state WHERE source='ppomppu'").get()?.last_item_count).toBe(5);
   expect(db.prepare("SELECT fetched FROM run_log").get()?.fetched).toBe(5);
   const originalPrepare=env.DB.prepare;
@@ -40,6 +41,7 @@ it("authenticated batches persist real SQL rows, replay without duplicates and f
   };
   const idle=await runCollection(env);
   expect(idle.fetched).toBe(0);expect(idle.activeDeals).toBe(5);expect(idle.guardTripped).toBe(false);
+  expect(db.prepare("SELECT count(*) c FROM runtime_cache WHERE key='maintenance'").get()?.c).toBe(1);
   expect(db.prepare('SELECT count(*) c FROM run_log').get()?.c).toBe(2);
   db.close();
 });

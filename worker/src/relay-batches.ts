@@ -1,6 +1,6 @@
 import type { RawPost } from "./types";
 
-export const INGEST_BATCH_SIZE = 5;
+export const INGEST_BATCH_SIZE = 3;
 export async function sendBatches(posts: RawPost[], metadata: Record<string, unknown>, send: (body: unknown) => Promise<Record<string, number | boolean>>) {
   const totals = {parsed: 0, newDeals: 0, received: 0, queued: 0, skipped: 0, products: 0};
   for (let i = 0; i < posts.length; i += INGEST_BATCH_SIZE) {

@@ -7,7 +7,7 @@ it("keeps all posts in order and finalizes exactly once after every chunk", asyn
   await sendBatches(posts,{counts:{test:13}},async (input:any)=>{
     sent.push(input);return {ok:true,received:input.posts.length,parsed:input.posts.length,newDeals:0};
   });
-  expect(sent.map(x=>x.posts.length)).toEqual([5,5,3,0]);
+  expect(sent.map(x=>x.posts.length)).toEqual([3,3,3,3,1,0]);
   expect(sent.slice(0,-1).flatMap(x=>x.posts)).toEqual(posts);
   expect(sent.at(-1).totals.received).toBe(13);
   expect(sent.at(-1).counts).toEqual({test:13});

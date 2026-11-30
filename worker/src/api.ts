@@ -232,7 +232,8 @@ async function handleAdmin(req: Request, path: string, url: URL, env: Env): Prom
       return nocache({ok:true,received:body.posts.length,...r});
     }
     if (body.stage !== "complete" || body.posts.length || !body.totals || ![body.totals.parsed,body.totals.newDeals,body.totals.received].every(n=>Number.isInteger(n)&&n>=0&&n<=2000)) return nocache({error:"invalid completion"},400);
-    await finalizeRun(env);
+    // Existing minute Cron owns the global sweep. Do not combine source
+    // finalization and every deal's score computation in a single HTTP budget.
     const summary = await recordRelayRun(env,{counts:body.counts??{},errors:body.errors??{},...body.totals,host:typeof body.relay?.host==="string"?body.relay.host.slice(0,60):undefined});
     return nocache({ok:true,...summary});
   }

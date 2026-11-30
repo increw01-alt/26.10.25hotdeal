@@ -29,10 +29,10 @@ export async function runCollection(env: Env): Promise<RunSummary> {
   const nowIso = now.toISOString();
   const summary: RunSummary = { fetched: 0, parsed: 0, newDeals: 0, activeDeals: 0, guardTripped: false, errors: [] };
 
-  const ctx = await buildIngestCtx(env, now);
-
-  const relayed = await recentlyRelayed(env);
-  for (const src of cronSources(env)) {
+  let ctx: IngestCtx | undefined;
+  const sources = cronSources(env);
+  const relayed = sources.length ? await recentlyRelayed(env) : new Set<string>();
+  for (const src of sources) {
     if (relayed.has(src.slug)) continue; // (relay_only 가 아니어도) 최근 중계가 들어온 소스는 건너뜀
     if (await isPaused(env, src.slug)) continue;
     let posts: RawPost[];
@@ -47,6 +47,8 @@ export async function runCollection(env: Env): Promise<RunSummary> {
       continue;
     }
     summary.fetched += posts.length;
+    if (!posts.length) continue;
+    ctx ??= await buildIngestCtx(env, now);
     const r = await ingestPosts(env, posts, ctx);
     summary.parsed += r.parsed; summary.newDeals += r.newDeals;
   }

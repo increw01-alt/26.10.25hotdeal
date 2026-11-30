@@ -36,11 +36,11 @@ it("SQL normalization matches the old median for odd/even/zero values; excludes 
   db.close();
 });
 
-it("aggregate cache survives a new caller, expires at five minutes and keeps empty sources valid", async () => {
+it("aggregate cache survives a new caller, expires at thirty minutes and keeps empty sources valid", async () => {
   const {db, env, reads} = fixture();
   expect(await loadMedians(env,1000000000)).toEqual({});
-  await loadMedians(env,1000299999); expect(reads()).toBe(1);
-  await loadMedians(env,1000300000); expect(reads()).toBe(2);
+  await loadMedians(env,1001799999); expect(reads()).toBe(1);
+  await loadMedians(env,1001800000); expect(reads()).toBe(2);
   db.close();
 });
 

@@ -1,6 +1,9 @@
 import type { Env } from "./types";
 
 export type Medians = Record<string, { votes: number; comments: number }>;
+// Seven-day ranking baselines need less frequent refresh than live votes/status.
+// Live scores still update every minute; only normalization is cached 30 minutes.
+export const MEDIANS_TTL_MS = 30 * 60000;
 // Keep seven-day normalization, but return one row per source instead of
 // decoding and sorting thousands of post rows in every Worker invocation.
 export const MEDIANS_SQL = `WITH ranked AS (
@@ -21,7 +24,7 @@ export async function loadMedians(env: Env, now: number): Promise<Medians> {
   const rows = (await env.DB.prepare(MEDIANS_SQL).bind(new Date(now - 7 * 86400000).toISOString()).all<{source: string; votes: number; comments: number}>()).results;
   const result = Object.fromEntries(rows.map(({source, votes, comments}) => [source, {votes, comments}]));
   await env.DB.prepare("INSERT INTO runtime_cache (key,value,expires_at) VALUES ('medians',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, expires_at=excluded.expires_at")
-    .bind(JSON.stringify(result), now + 300000).run();
+    .bind(JSON.stringify(result), now + MEDIANS_TTL_MS).run();
   return result;
 }
 

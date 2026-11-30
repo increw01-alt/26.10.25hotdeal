@@ -2,6 +2,7 @@ import { it, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { handleApi } from "../src/api";
+import { runCollection } from "../src/collect";
 import type { Env } from "../src/types";
 
 it("authenticated batches persist real SQL rows, replay without duplicates and finalize freshness separately",async()=>{
@@ -32,5 +33,13 @@ it("authenticated batches persist real SQL rows, replay without duplicates and f
   expect(result.status).toBe(200);
   expect(db.prepare("SELECT last_item_count FROM source_state WHERE source='ppomppu'").get()?.last_item_count).toBe(5);
   expect(db.prepare("SELECT fetched FROM run_log").get()?.fetched).toBe(5);
+  const originalPrepare=env.DB.prepare;
+  env.DB.prepare=(sql:string)=>{
+    if(sql.includes('FROM blocklist')||sql.includes('FROM relay_state'))throw Error('idle cron must not prepare ingestion');
+    return originalPrepare(sql);
+  };
+  const idle=await runCollection(env);
+  expect(idle.fetched).toBe(0);expect(idle.activeDeals).toBe(5);expect(idle.guardTripped).toBe(false);
+  expect(db.prepare('SELECT count(*) c FROM run_log').get()?.c).toBe(2);
   db.close();
 });

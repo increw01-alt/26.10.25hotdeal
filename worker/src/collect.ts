@@ -76,6 +76,7 @@ export interface IngestCtx {
 /** 원본 글 목록 → 파싱 → 딜 upsert. Cron과 개발용 주입(/__dev/ingest)이 공유한다. */
 export async function ingestPosts(env: Env, posts: RawPost[], ctx: IngestCtx): Promise<{ parsed: number; newDeals: number; queued: number; skipped: number; products: number }> {
   const out = { parsed: 0, newDeals: 0, queued: 0, skipped: 0, products: 0 };
+  const queued: D1PreparedStatement[] = [];
   const closedDeals = new Set<string>(); // 이번 실행에서 글이 닫힌 일반 딜
   // 글마다 조회하지 않고 한 번에 묶어 읽는다(실행당 D1 쿼리 수를 줄이려고)
   const links = new Map<string, PostLink>();
@@ -105,13 +106,14 @@ export async function ingestPosts(env: Env, posts: RawPost[], ctx: IngestCtx): P
         out.skipped++;
         break;
       case "queue":
-        await enqueueParse(env, post, route.reason);
+        queued.push(enqueueParse(env, post, route.reason));
         out.queued++;
         break;
       default:
         out.skipped++;
     }
   }
+  for (let i = 0; i < queued.length; i += 50) await env.DB.batch(queued.slice(i, i + 50));
   await endFullyClosedDeals(env, [...closedDeals], ctx.nowIso);
   return out;
 }
@@ -148,10 +150,10 @@ export async function finalizeRun(env: Env, now = new Date()): Promise<void> {
   });
 }
 
-async function enqueueParse(env: Env, post: RawPost, reason: string): Promise<void> {
-  await env.DB.prepare(
+function enqueueParse(env: Env, post: RawPost, reason: string): D1PreparedStatement {
+  return env.DB.prepare(
     "INSERT OR IGNORE INTO parse_queue (source, post_id, post_url, title, reason) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM parse_queue WHERE source=? AND post_id=?)",
-  ).bind(post.source, post.postId, post.url, post.title, reason, post.source, post.postId).run();
+  ).bind(post.source, post.postId, post.url, post.title, reason, post.source, post.postId);
 }
 
 async function upsertDeal(
